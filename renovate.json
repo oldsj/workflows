@@ -1,0 +1,5 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Additions only: the base (config:recommended, grouping, a release-age cooldown, a schedule) comes from the Renovate run's global or organisation config. Pins every action by digest. The actionlint and XcodeGen versions carry a checksum and are bumped by hand.",
+  "extends": ["helpers:pinGitHubActionDigests"]
+}

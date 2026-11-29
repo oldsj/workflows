@@ -1,0 +1,4 @@
+# The runner label of the default `runner` input is a larger macOS runner, not a built-in label.
+self-hosted-runner:
+  labels:
+    - xcode-27
