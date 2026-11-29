@@ -12,7 +12,7 @@
 # Needs: gh logged in with admin rights on the repository.
 set -euo pipefail
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 die() { echo "error: $1" >&2; exit 1; }
 
 [[ $# -ge 2 ]] || usage
