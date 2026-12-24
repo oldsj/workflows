@@ -12,7 +12,8 @@ name: iOS TestFlight
 # calling job cannot name an environment itself. The two variables below are read from the same
 # environment, which is what `vars` means inside this job.
 #
-# Secrets (environment): ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, APPLE_TEAM_ID.
+# Secrets (environment): ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, APPLE_TEAM_ID. IOS_BUNDLE_ID can be a
+# secret instead of a variable, to keep it out of a public log.
 # Variables (environment, not secret):
 #   IOS_BUNDLE_ID   the bundle identifier, written to the xcconfig under `bundle-id-key`.
 #   IOS_XCCONFIG    optional; more build settings, one `KEY = value` per line.
@@ -71,6 +72,29 @@ on:
         description: Lines of `Key=value`; each must equal that key in the archived app's Info.plist.
         type: string
         default: ""
+      xcode-version:
+        description: Xcode to build with, such as `27.3`. Empty means the runner's default.
+        type: string
+        default: ""
+      build-number:
+        description: "`run` for the run number, or `utc-time` for the time, such as 202603011530."
+        type: string
+        default: run
+      archive-entitlements:
+        description: >-
+          Lines of `App.app=App/App.entitlements`, nested apps first. If set, the archive is built
+          unsigned and each app gets a local signature that only carries its entitlements, so the team
+          needs no registered device. The export signs everything for the App Store either way.
+        type: string
+        default: ""
+      internal-testing-only:
+        description: Mark the build so it can never go to outside testers or the App Store.
+        type: boolean
+        default: false
+      quiet:
+        description: Show only warnings and errors from xcodebuild, for a public log.
+        type: boolean
+        default: false
       timeout-minutes:
         type: number
         default: 60
@@ -87,6 +111,9 @@ on:
       APPLE_TEAM_ID:
         description: Apple Developer Team ID (10 characters).
         required: true
+      IOS_BUNDLE_ID:
+        description: The bundle identifier, if it should not show in the log. Wins over the variable.
+        required: false
 
 permissions:
   contents: read
@@ -108,7 +135,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || vars.IOS_BUNDLE_ID }}
           IOS_XCCONFIG: ${{ vars.IOS_XCCONFIG }}
           IN_PROJECT_DIR: ${{ inputs.project-dir }}
           IN_PROJECT: ${{ inputs.project }}
@@ -119,6 +146,10 @@ jobs:
           IN_PLIST_CHECKS: ${{ inputs.archive-plist-checks }}
           IN_XCODEGEN_VERSION: ${{ inputs.xcodegen-version }}
           IN_XCODEGEN_SHA256: ${{ inputs.xcodegen-sha256 }}
+          IN_XCODE_VERSION: ${{ inputs.xcode-version }}
+          IN_BUILD_NUMBER: ${{ inputs.build-number }}
+          IN_ENTITLEMENTS: ${{ inputs.archive-entitlements }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -uo pipefail
           fail() { echo "::error title=TestFlight upload not configured::$1"; exit 1; }
@@ -141,7 +172,7 @@ jobs:
           for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
             [[ -n ${!name} ]] || missing+=("secret ${name}")
           done
-          [[ -n ${IOS_BUNDLE_ID} ]] || missing+=("variable IOS_BUNDLE_ID")
+          [[ -n ${IOS_BUNDLE_ID} ]] || missing+=("variable or secret IOS_BUNDLE_ID")
           if ((${#missing[@]})); then
             fail "Missing in the environment: ${missing[*]}. Nothing was built or uploaded. Environment secrets reach this workflow only when the caller passes 'secrets: inherit'."
           fi
@@ -191,6 +222,24 @@ jobs:
           [[ -z ${version} || ${version} =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] ||
             fail "The version must be like 1.2 or 1.2.3, not ${version}."
 
+          if [[ -n ${IN_XCODE_VERSION} ]]; then
+            check xcode-version "${IN_XCODE_VERSION}" '^[0-9]+(\.[0-9]+){1,2}$'
+            xcode="/Applications/Xcode_${IN_XCODE_VERSION}.app/Contents/Developer"
+            [[ -d ${xcode} ]] || fail "The runner has no Xcode ${IN_XCODE_VERSION}."
+            echo "DEVELOPER_DIR=${xcode}" >> "$GITHUB_ENV"
+          fi
+          case "${IN_BUILD_NUMBER}" in
+            run) echo "BUILD_NUMBER=${RUN_NUMBER}" >> "$GITHUB_ENV" ;;
+            utc-time) echo "BUILD_NUMBER=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV" ;;
+            *) fail "build-number must be run or utc-time." ;;
+          esac
+          en_re='^[A-Za-z0-9._/-]+\.app=[A-Za-z0-9._/-]+\.entitlements$'
+          while IFS= read -r line || [[ -n ${line} ]]; do
+            [[ -z ${line//[[:space:]]/} ]] && continue
+            [[ ${line} =~ ${en_re} && ${line} != *..* ]] ||
+              fail "archive-entitlements has a line that is not App.app=File.entitlements."
+          done <<<"${IN_ENTITLEMENTS}"
+
           # Keep the identifiers out of the log, too.
           echo "::add-mask::${ASC_KEY_ID}"
           echo "::add-mask::${ASC_ISSUER_ID}"
@@ -228,7 +277,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || vars.IOS_BUNDLE_ID }}
           IOS_XCCONFIG: ${{ vars.IOS_XCCONFIG }}
           IN_PROJECT_DIR: ${{ inputs.project-dir }}
           IN_BUNDLE_ID_KEY: ${{ inputs.bundle-id-key }}
@@ -255,7 +304,8 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          IN_ENTITLEMENTS: ${{ inputs.archive-entitlements }}
+          IN_QUIET: ${{ inputs.quiet }}
           IN_PROJECT: ${{ inputs.project }}
           IN_SCHEME: ${{ inputs.scheme }}
           IN_XCODEGEN: ${{ inputs.xcodegen }}
@@ -266,20 +316,45 @@ jobs:
           if [[ ${IN_XCODEGEN} == true ]]; then xcodegen generate; fi
           overrides=("CURRENT_PROJECT_VERSION=${BUILD_NUMBER}")
           [[ -z ${MARKETING_VERSION_OVERRIDE} ]] || overrides+=("MARKETING_VERSION=${MARKETING_VERSION_OVERRIDE}")
+          options=(-derivedDataPath build/DerivedData)
+          if [[ ${IN_QUIET} == true ]]; then options+=(-quiet); fi
+          if [[ -n ${IN_ENTITLEMENTS//[[:space:]]/} ]]; then
+            overrides+=(CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO)
+          else
+            options+=(-allowProvisioningUpdates
+              -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8"
+              -authenticationKeyID "${ASC_KEY_ID}"
+              -authenticationKeyIssuerID "${ASC_ISSUER_ID}")
+          fi
           xcodebuild archive -project "${IN_PROJECT}" -scheme "${IN_SCHEME}" -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/App.xcarchive \
-            -derivedDataPath build/DerivedData \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
-            -authenticationKeyID "${ASC_KEY_ID}" \
-            -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
-            "${overrides[@]}"
+            "${options[@]}" "${overrides[@]}"
+
+      # The export reads the entitlements from the archive's signature. This one holds them and names
+      # nobody ("ad hoc"), and the export replaces it.
+      - name: Add the entitlements to the unsigned archive
+        if: inputs.archive-entitlements != ''
+        working-directory: ${{ inputs.project-dir }}
+        env:
+          IN_ENTITLEMENTS: ${{ inputs.archive-entitlements }}
+        run: |
+          set -euo pipefail
+          root=build/App.xcarchive/Products/Applications
+          while IFS= read -r line || [[ -n ${line} ]]; do
+            [[ -z ${line//[[:space:]]/} ]] && continue
+            app="${root}/${line%%=*}" file=${line#*=}
+            [[ -d ${app} ]] || { echo "::error::${line%%=*} is not in the archive."; exit 1; }
+            [[ -f ${file} ]] || { echo "::error::${file} does not exist."; exit 1; }
+            # shellcheck disable=SC2016
+            if grep -q '\$(' "${file}"; then echo "::error::${file} holds a build setting, which nothing fills in here."; exit 1; fi
+            codesign --force --sign - --entitlements "${file}" --generate-entitlement-der "${app}"
+          done <<<"${IN_ENTITLEMENTS}"
+          for app in "${root}"/*.app; do codesign --verify --deep --strict "${app}"; done
 
       - name: Check the archive
         working-directory: ${{ inputs.project-dir }}
         env:
-          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || vars.IOS_BUNDLE_ID }}
           IN_PLIST_CHECKS: ${{ inputs.archive-plist-checks }}
         run: |
           set -euo pipefail
@@ -289,9 +364,17 @@ jobs:
           read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "${plist}"; }
           [[ $(read_key CFBundleIdentifier) == "${IOS_BUNDLE_ID}" ]] || { echo "::error::The archive's bundle ID is not ${IOS_BUNDLE_ID}."; exit 1; }
           [[ $(read_key CFBundleVersion) == "${BUILD_NUMBER}" ]] || { echo "::error::The archive's build number is not ${BUILD_NUMBER}."; exit 1; }
+          # The watch app inside has to match, or App Store Connect rejects the upload.
+          for watch in "${apps[0]}"/Watch/*.app; do
+            [[ -d ${watch} ]] || continue
+            [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${watch}/Info.plist") == "${BUILD_NUMBER}" ]] ||
+              { echo "::error::The watch app's build number is not ${BUILD_NUMBER}."; exit 1; }
+            [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${watch}/Info.plist") == "${IOS_BUNDLE_ID}".* ]] ||
+              { echo "::error::The watch app's bundle ID does not start with the app's."; exit 1; }
+          done
           # An app that runs on iPad must declare all four orientations (multitasking), or App
           # Store Connect rejects the upload. Fail here instead of after the upload attempt.
-          if /usr/libexec/PlistBuddy -c "Print :UIDeviceFamily" "${plist}" | grep -q '2'; then
+          if [[ $(read_key UIDeviceFamily) == *2* ]]; then
             orientations=$(read_key UISupportedInterfaceOrientations | grep -o 'UIInterfaceOrientation[A-Za-z]*' | sort | tr '\n' ' ')
             [[ ${orientations} == "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown " ]] ||
               { echo "::error::The archive supports iPad but does not declare all four orientations: ${orientations}"; exit 1; }
@@ -308,6 +391,8 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IN_INTERNAL_ONLY: ${{ inputs.internal-testing-only }}
+          IN_QUIET: ${{ inputs.quiet }}
         working-directory: ${{ inputs.project-dir }}
         run: |
           set -euo pipefail
@@ -327,7 +412,12 @@ jobs:
           </dict>
           </plist>
           EOF
-          xcodebuild -exportArchive -archivePath build/App.xcarchive \
+          if [[ ${IN_INTERNAL_ONLY} == true ]]; then
+            plutil -insert testFlightInternalTestingOnly -bool YES build/ExportOptions.plist
+          fi
+          options=(-archivePath build/App.xcarchive)
+          if [[ ${IN_QUIET} == true ]]; then options+=(-quiet); fi
+          xcodebuild -exportArchive "${options[@]}" \
             -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
@@ -336,8 +426,6 @@ jobs:
 
       - name: Summary
         if: success()
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           {
             echo "### Uploaded to TestFlight"
