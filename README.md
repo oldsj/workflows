@@ -31,7 +31,7 @@ Pin `@<commit sha>` to a commit of this repository, and let Renovate move it.
 
 What a run does: refuses to start from a pull request or any ref other than `main` or an `ios-v*`
 tag; checks the secrets and variables and their shapes before it builds anything; checks that the
-commit is on `main`; uses the run number as the build number; takes `MARKETING_VERSION` from an
+commit is on `main`; uses the run number (or the time) as the build number; takes `MARKETING_VERSION` from an
 `ios-v1.2.3` tag (a manual run keeps the version in the project); checks the archive; uploads;
 and deletes the key and the local configuration at the end, even on failure.
 
@@ -50,6 +50,11 @@ and deletes the key and the local configuration at the end, even on failure.
 | `branch` | `main` | The branch releases come from. |
 | `required-xcconfig-keys` | none | Keys that `IOS_XCCONFIG` must set to a value; the run fails early without them. |
 | `archive-plist-checks` | none | Lines `Key=value` that must match the archived app's `Info.plist`. |
+| `xcode-version` | runner's default | Xcode to build with, such as `27.3`. |
+| `build-number` | `run` | `run` for the run number, `utc-time` for the time, such as `202603011530`. Use the time if the app already has builds with higher numbers. |
+| `archive-entitlements` | none | See "Apps with a watch app". |
+| `internal-testing-only` | `false` | The build can never go to outside testers or the App Store. |
+| `quiet` | `false` | Only warnings and errors from Xcode in the log. |
 
 ### Secrets and variables
 
@@ -64,7 +69,7 @@ explicit `secrets:` can only pass what the caller sees). Both were checked on Gi
 | `ASC_ISSUER_ID` | secret | The issuer UUID on the API keys page. |
 | `ASC_KEY_P8` | secret | The contents of `AuthKey_<ID>.p8`. |
 | `APPLE_TEAM_ID` | secret | Your Team ID. |
-| `IOS_BUNDLE_ID` | variable | The bundle ID, written to the xcconfig as `<bundle-id-key> = ...`. |
+| `IOS_BUNDLE_ID` | variable or secret | The bundle ID, written to the xcconfig as `<bundle-id-key> = ...`. As a secret, GitHub hides it in the log; add `quiet: true` as well. |
 | `IOS_XCCONFIG` | variable, optional | More build settings, one `KEY = value` per line. Values are limited to letters, digits and `. _ : / @ + -`. `//` is escaped for you. It cannot set signing, version or identity keys. |
 
 Everything is written to `<project-dir>/Config/Local.xcconfig` on the runner, which your project
@@ -75,8 +80,8 @@ should include with `#include? "Local.xcconfig"`, and which you should gitignore
 1. In the Apple Developer account: register the App ID for the bundle ID, with the capabilities the
    app needs, and create the app record in App Store Connect (the bundle ID appears in its list only
    after the first step). Create an API key under Users and Access > Integrations > Team Keys with
-   access **App Manager** (use **Admin** if the first run reports a cloud signing permission error)
-   and download the `.p8` once.
+   access **Admin** and download the `.p8` once. With App Manager the export can end in "Cloud
+   signing permission error", and a key's role cannot be changed later.
 2. Put the key in `~/ios-keys/AuthKey_<ID>.p8` and run
    [`scripts/ios-testflight-setup.sh`](scripts/ios-testflight-setup.sh):
 
@@ -92,13 +97,29 @@ should include with `#include? "Local.xcconfig"`, and which you should gitignore
 ### Runners
 
 The job needs a macOS runner with an Xcode new enough for your project. In a **public** repository,
-GitHub-hosted macOS runners are free: pass `runner: macos-latest` (or a specific `macos-NN` label).
-Do not run public repositories on self-hosted runners. The default `xcode-27` is a larger runner
-label from the owner's account; set `runner` for yours.
+GitHub-hosted macOS runners are free, except the larger ones (`-large`, `-xlarge`). The default
+`xcode-27` is a standard label with several Xcode 27 versions; `xcode-version` picks one. In a private
+repository, macOS minutes cost money. Do not run public repositories on self-hosted runners.
+
+### Apps with a watch app
+
+A signed archive needs a development profile for every app in it, and Apple makes one only for a team
+with a registered device. `archive-entitlements` avoids that: the archive is built unsigned, each app
+gets a local signature that only carries its entitlements, and the export signs it all for the App
+Store. List the nested app first:
+
+```yaml
+archive-entitlements: |
+  App.app/Watch/WatchApp.app=WatchApp/WatchApp.entitlements
+  App.app=App/App.entitlements
+```
+
+The files are relative to `project-dir`, and may not hold build settings such as `$(NAME)`. Register
+the watch app's ID in the developer account too.
 
 ### Checks on the archive
 
-The archive must contain one app with the expected bundle ID and the run number as build number. If
+The archive must contain one app with the expected bundle ID and build number, and a watch app inside it must have the same build number. If
 the app declares iPad support (`UIDeviceFamily` contains 2), all four interface orientations must be
 declared, which is what App Store Connect requires for multitasking, so the run fails before the
 upload instead of after it.
